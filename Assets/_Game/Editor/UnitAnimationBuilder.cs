@@ -14,7 +14,11 @@ namespace Brawlkin.Editor
     // A state without its own frames reuses the Idle frames, so Walk/Attack/Hurt/Death
     // work right away as squash-and-stretch motion and pick up real frames once they exist.
     // Optional extra sprites: <Name>_Projectile (thrown in Attack), <Name>_Weapon (held, swung in
-    // Attack and spun in Special; same cell as the body, pivot on the grip), <Name>_Slash (swing effect).
+    // Attack and spun in Special; same cell as the body, pivot on the grip), <Name>_Slash (swing effect),
+    // <Name>_Fist + <Name>_Arm (movable hand: fist in the body's cell with its pivot on the fist, arm = bar
+    // that stretches from the shoulder to it), <Name>_Smoke (Special = vanish and reappear).
+    // A unit with its own <Name>_Attack drawing snaps into that pose to attack.
+    // A close-range unit (Weapon, Fist or Attack drawing) that also has a Projectile gets a separate Throw clip.
     public static class UnitAnimationBuilder
     {
         const string SpriteRoot = "Assets/_Game/Art/Sprites/Character Sprites";
@@ -24,6 +28,19 @@ namespace Brawlkin.Editor
         const string CandyPath = "Candy";
         const string WeaponPath = "Body/Weapon";
         const string SlashPath = "Slash";
+        const string FistPath = "Body/Fist";
+        const string ArmPath = "Body/Arm";
+        const string SmokePath = "Smoke";
+        const string ThrownPath = "Projectile";
+        // offsets from the fist's rest spot (hanging at the hip): the shoulder the arm swings from,
+        // the fist held up before a throw, and the fist at the moment it lets go
+        static readonly Vector2 ShoulderFromFist = new Vector2(-0.05f, 0.126f);
+        static readonly Vector2 RaisedFist = new Vector2(0.06f, 0.362f);
+        static readonly Vector2 ThrowingFist = new Vector2(0.23f, 0.112f);
+        static readonly EditorCurveBinding SpriteBinding = EditorCurveBinding.PPtrCurve(BodyPath, typeof(SpriteRenderer), "m_Sprite");
+
+        [MenuItem("Brawlkin/Build Unit Animations/Ninja")]
+        static void BuildNinja() => Build("Ninja");
 
         [MenuItem("Brawlkin/Build Unit Animations/Krakerman")]
         static void BuildKrakerman() => Build("Krakerman");
@@ -49,7 +66,9 @@ namespace Brawlkin.Editor
                 Hurt(unit, frames),
                 Death(unit, frames),
             };
-            if (frames.ContainsKey("Weapon")) clips.Add(Special(unit, frames));
+            if (frames.ContainsKey("Smoke")) clips.Add(SmokeSpecial(unit, frames));
+            else if (frames.ContainsKey("Weapon")) clips.Add(Special(unit, frames));
+            if (IsMelee(frames) && frames.ContainsKey("Projectile")) clips.Add(Throw(unit, frames));
             var controller = BuildController(unit, clips);
             SetUpPrefab(unit, frames, controller);
 
@@ -97,6 +116,11 @@ namespace Brawlkin.Editor
                 MeleeAttack(clip, frames.ContainsKey("Slash"));
                 return Save(clip);
             }
+            if (frames.ContainsKey("Attack"))
+            {
+                PoseAttack(clip, frames);
+                return Save(clip);
+            }
             Set(clip, "localEulerAnglesRaw.z", Curve(0f, 0f, 0.15f, 8f, 0.25f, -10f, 0.4f, -3f, 0.5f, 0f));
             Set(clip, "m_LocalPosition.x", Curve(0f, 0f, 0.15f, -0.03f, 0.25f, 0.05f, 0.5f, 0f));
             Set(clip, "m_LocalScale.x", Curve(0f, 1f, 0.15f, 0.95f, 0.25f, 1.08f, 0.5f, 1f));
@@ -138,6 +162,129 @@ namespace Brawlkin.Editor
             Set(clip, "m_LocalScale.x", Curve(0f, 1f, 0.08f, 1.05f, 0.5f, 1.05f, 0.6f, 1f));
             Set(clip, "m_LocalScale.y", Curve(0f, 1f, 0.08f, 0.95f, 0.5f, 0.95f, 0.6f, 1f));
             Bind(clip, WeaponPath, typeof(Transform), "localEulerAnglesRaw.z", Lines(0f, 0f, 0.05f, 0f, 0.55f, -720f, 0.6f, -720f));
+            return Save(clip);
+        }
+
+        // the unit has its own attack drawing: lean back on the idle frame, snap into the attack pose
+        // with a lunge (hit lands at 0.12s), hold it, drop back to idle
+        static void PoseAttack(AnimationClip clip, Dictionary<string, Sprite[]> frames)
+        {
+            var idle = frames["Idle"][0];
+            var pose = frames["Attack"];
+            var keys = new List<ObjectReferenceKeyframe> { new ObjectReferenceKeyframe { time = 0f, value = idle } };
+            for (int i = 0; i < pose.Length; i++)
+                keys.Add(new ObjectReferenceKeyframe { time = 0.12f + 0.24f * i / pose.Length, value = pose[i] });
+            keys.Add(new ObjectReferenceKeyframe { time = 0.36f, value = idle });
+            keys.Add(new ObjectReferenceKeyframe { time = 0.45f, value = idle });
+            AnimationUtility.SetObjectReferenceCurve(clip, SpriteBinding, keys.ToArray());
+
+            Set(clip, "localEulerAnglesRaw.z", Lines(0f, 0f, 0.11f, 6f, 0.12f, 0f, 0.45f, 0f));
+            Set(clip, "m_LocalPosition.x", Lines(0f, 0f, 0.11f, -0.05f, 0.12f, 0.15f, 0.3f, 0.2f, 0.36f, 0.08f, 0.45f, 0f));
+
+            // a fist cut out of the idle drawing is already painted into the attack pose
+            if (frames.ContainsKey("Fist"))
+                Bind(clip, FistPath, typeof(SpriteRenderer), "m_Enabled", Steps(0f, 1f, 0.12f, 0f, 0.36f, 1f, 0.45f, 1f));
+        }
+
+        // moves the fist along time / x offset / y offset triples (offsets from its rest spot) and keeps
+        // the arm bar aimed and stretched from the shoulder to it, so the arm lifts with the fist.
+        // Every component of a moved vector gets a curve, so none of them can fall back to zero.
+        static void MoveFist(AnimationClip clip, Dictionary<string, Sprite[]> frames, params float[] timeXY)
+        {
+            Vector2 rest = Offset(frames, "Fist");
+            int count = timeXY.Length / 3;
+            float end = timeXY[timeXY.Length - 3];
+            var xKeys = new float[count * 2];
+            var yKeys = new float[count * 2];
+            for (int i = 0; i < count; i++)
+            {
+                xKeys[i * 2] = yKeys[i * 2] = timeXY[i * 3];
+                xKeys[i * 2 + 1] = rest.x + timeXY[i * 3 + 1];
+                yKeys[i * 2 + 1] = rest.y + timeXY[i * 3 + 2];
+            }
+            var x = Curve(xKeys);
+            var y = Curve(yKeys);
+            Bind(clip, FistPath, typeof(Transform), "m_LocalPosition.x", x);
+            Bind(clip, FistPath, typeof(Transform), "m_LocalPosition.y", y);
+            Bind(clip, FistPath, typeof(Transform), "m_LocalPosition.z", Hold(0f, end));
+            if (!frames.TryGetValue("Arm", out var bar)) return;
+
+            // sample the fist's path densely so the arm never drifts off the fist between keys
+            float length = bar[0].rect.width / bar[0].pixelsPerUnit;
+            Vector2 shoulder = rest + ShoulderFromFist;
+            var angle = new AnimationCurve();
+            var stretch = new AnimationCurve();
+            int steps = Mathf.CeilToInt(end * 60f);
+            float previous = 0f;
+            for (int i = 0; i <= steps; i++)
+            {
+                float time = end * i / steps;
+                Vector2 reach = new Vector2(x.Evaluate(time), y.Evaluate(time)) - shoulder;
+                float degrees = Mathf.Atan2(reach.y, reach.x) * Mathf.Rad2Deg;
+                // stay continuous: never jump a full turn between two samples
+                if (i > 0) degrees = previous + Mathf.DeltaAngle(previous, degrees);
+                previous = degrees;
+                angle.AddKey(time, degrees);
+                stretch.AddKey(time, reach.magnitude / length);
+            }
+            Bind(clip, ArmPath, typeof(SpriteRenderer), "m_Enabled", Steps(0f, 1f, end, 0f));
+            Bind(clip, ArmPath, typeof(Transform), "localEulerAnglesRaw.z", WithTangents(angle, AnimationUtility.TangentMode.Linear));
+            Bind(clip, ArmPath, typeof(Transform), "m_LocalScale.x", WithTangents(stretch, AnimationUtility.TangentMode.Linear));
+            Bind(clip, ArmPath, typeof(Transform), "m_LocalScale.y", Hold(1f, end));
+            Bind(clip, ArmPath, typeof(Transform), "m_LocalScale.z", Hold(1f, end));
+        }
+
+        // a close-range unit's ranged attack: the arm goes up holding the projectile, swings forward and
+        // lets go at 0.28s; the projectile then flies straight ahead, spinning
+        static AnimationClip Throw(string unit, Dictionary<string, Sprite[]> frames)
+        {
+            var clip = NewClip(unit, "Throw", false);
+            SetSprites(clip, FramesFor(frames, "Throw"), 8);
+            // the body stays still while the arm is up (the projectile is not its child), then leans into the throw
+            Set(clip, "localEulerAnglesRaw.z", Curve(0f, 0f, 0.2f, 0f, 0.28f, -8f, 0.42f, -3f, 0.55f, 0f));
+            Set(clip, "m_LocalPosition.x", Curve(0f, 0f, 0.2f, 0f, 0.28f, 0.05f, 0.55f, 0f));
+
+            Vector2 hand = Hand(frames);
+            Vector2 raised = hand;
+            Vector2 release = hand + new Vector2(0.25f, 0f);
+            if (frames.ContainsKey("Fist"))
+            {
+                MoveFist(clip, frames,
+                    0f, 0f, 0f,
+                    0.12f, RaisedFist.x, RaisedFist.y,
+                    0.2f, RaisedFist.x, RaisedFist.y,
+                    0.28f, ThrowingFist.x, ThrowingFist.y,
+                    0.42f, 0.16f, 0f,
+                    0.55f, 0f, 0f);
+                // held in the fingers just above the fist, let go a little ahead of it
+                raised = hand + RaisedFist + new Vector2(0.02f, 0.06f);
+                release = hand + ThrowingFist + new Vector2(0.1f, 0.03f);
+            }
+            Bind(clip, ThrownPath, typeof(SpriteRenderer), "m_Enabled", Steps(0f, 0f, 0.1f, 1f, 0.6f, 0f));
+            Bind(clip, ThrownPath, typeof(Transform), "m_LocalPosition.x", Lines(0.1f, raised.x, 0.2f, raised.x, 0.28f, release.x, 0.6f, release.x + 2.9f));
+            Bind(clip, ThrownPath, typeof(Transform), "m_LocalPosition.y", Lines(0.1f, raised.y, 0.2f, raised.y, 0.28f, release.y, 0.6f, release.y));
+            Bind(clip, ThrownPath, typeof(Transform), "m_LocalPosition.z", Hold(0f, 0.6f));
+            Bind(clip, ThrownPath, typeof(Transform), "localEulerAnglesRaw.z", Lines(0.28f, 0f, 0.6f, -1080f));
+            return Save(clip);
+        }
+
+        // vanishes in a puff of smoke and reappears in a second puff.
+        // The unit is hidden from 0.12s to 0.4s: game code moves it at 0.3s, when the second puff starts.
+        static AnimationClip SmokeSpecial(string unit, Dictionary<string, Sprite[]> frames)
+        {
+            var clip = NewClip(unit, "Special", false);
+            SetSprites(clip, FramesFor(frames, "Special"), 8);
+            SetColor(clip, frames, "m_Color.a", Lines(0f, 1f, 0.04f, 1f, 0.12f, 0f, 0.4f, 0f, 0.5f, 1f, 0.65f, 1f));
+            var shrink = Curve(0f, 1f, 0.12f, 0.7f, 0.4f, 0.7f, 0.5f, 1.08f, 0.6f, 1f);
+            Set(clip, "m_LocalScale.x", shrink);
+            Set(clip, "m_LocalScale.y", shrink);
+
+            var puff = Lines(0f, 0.4f, 0.12f, 1.15f, 0.299f, 1.5f, 0.3f, 0.4f, 0.42f, 1.15f, 0.65f, 1.5f);
+            Bind(clip, SmokePath, typeof(SpriteRenderer), "m_Enabled", Steps(0f, 1f, 0.65f, 0f));
+            Bind(clip, SmokePath, typeof(SpriteRenderer), "m_Color.a", Lines(0f, 1f, 0.15f, 1f, 0.299f, 0f, 0.3f, 1f, 0.45f, 1f, 0.65f, 0f));
+            Bind(clip, SmokePath, typeof(Transform), "m_LocalScale.x", puff);
+            Bind(clip, SmokePath, typeof(Transform), "m_LocalScale.y", puff);
+            Bind(clip, SmokePath, typeof(Transform), "m_LocalScale.z", Hold(1f, 0.65f));
             return Save(clip);
         }
 
@@ -213,19 +360,41 @@ namespace Brawlkin.Editor
             var keys = sprites.Select((s, i) => new ObjectReferenceKeyframe { time = i / fps, value = s }).ToList();
             // hold the last frame for its full duration
             keys.Add(new ObjectReferenceKeyframe { time = sprites.Length / fps, value = sprites[sprites.Length - 1] });
-            var binding = EditorCurveBinding.PPtrCurve(BodyPath, typeof(SpriteRenderer), "m_Sprite");
-            AnimationUtility.SetObjectReferenceCurve(clip, binding, keys.ToArray());
+            AnimationUtility.SetObjectReferenceCurve(clip, SpriteBinding, keys.ToArray());
         }
 
         static void Set(AnimationClip clip, string property, AnimationCurve curve) =>
             Bind(clip, BodyPath, typeof(Transform), property, curve);
 
-        // tints the body and, when the unit holds one, its weapon
+        // tints the body and the parts attached to it (weapon, fist, arm)
         static void SetColor(AnimationClip clip, Dictionary<string, Sprite[]> frames, string property, AnimationCurve curve)
         {
             Bind(clip, BodyPath, typeof(SpriteRenderer), property, curve);
             if (frames.ContainsKey("Weapon")) Bind(clip, WeaponPath, typeof(SpriteRenderer), property, curve);
+            if (frames.ContainsKey("Fist")) Bind(clip, FistPath, typeof(SpriteRenderer), property, curve);
+            if (frames.ContainsKey("Arm")) Bind(clip, ArmPath, typeof(SpriteRenderer), property, curve);
         }
+
+        // attacks up close, so a projectile is a separate ranged move rather than its Attack
+        static bool IsMelee(Dictionary<string, Sprite[]> frames) =>
+            frames.ContainsKey("Weapon") || frames.ContainsKey("Fist") || frames.ContainsKey("Attack");
+
+        // part sprites share the body's cell and their pivot marks where they attach,
+        // so the pivot offset is the part's position on the body
+        static Vector2 Offset(Dictionary<string, Sprite[]> frames, string part)
+        {
+            var body = frames["Idle"][0];
+            return (frames[part][0].pivot - body.pivot) / body.pixelsPerUnit;
+        }
+
+        // where a thrown projectile leaves the unit
+        static Vector2 Hand(Dictionary<string, Sprite[]> frames) =>
+            frames.ContainsKey("Fist") ? Offset(frames, "Fist")
+            : frames.ContainsKey("Weapon") ? Offset(frames, "Weapon")
+            : new Vector2(0.22f, 0.45f);
+
+        // constant value from 0 to `end`
+        static AnimationCurve Hold(float value, float end) => Lines(0f, value, end, value);
 
         static void Bind(AnimationClip clip, string path, System.Type type, string property, AnimationCurve curve) =>
             AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve(path, type, property), curve);
@@ -346,13 +515,28 @@ namespace Brawlkin.Editor
 
                 // hidden candy next to the body; only the Attack clip shows and moves it
                 if (frames.TryGetValue("Projectile", out var projectile))
-                    Child(root.transform, CandyPath, projectile[0], bodyRenderer, 1, new Vector2(0.22f, 0.45f)).enabled = false;
+                {
+                    // a melee unit throws it straight in its Throw clip, anyone else lobs it in Attack
+                    if (IsMelee(frames)) Child(root.transform, ThrownPath, projectile[0], bodyRenderer, 3, Hand(frames)).enabled = false;
+                    else Child(root.transform, CandyPath, projectile[0], bodyRenderer, 1, new Vector2(0.22f, 0.45f)).enabled = false;
+                }
+
+                if (frames.TryGetValue("Fist", out var fist))
+                {
+                    Vector2 hand = Offset(frames, "Fist");
+                    Child(body, "Fist", fist[0], bodyRenderer, 2, hand);
+                    // hidden arm bar hinged at the shoulder; clips that move the fist show it and aim it at the fist
+                    if (frames.TryGetValue("Arm", out var arm))
+                        Child(body, "Arm", arm[0], bodyRenderer, 1, hand + ShoulderFromFist).enabled = false;
+                }
+
+                // hidden smoke puff over the unit; only the Special clip shows it
+                if (frames.TryGetValue("Smoke", out var smoke))
+                    Child(root.transform, SmokePath, smoke[0], bodyRenderer, 4, new Vector2(0f, 0.4f)).enabled = false;
 
                 if (frames.TryGetValue("Weapon", out var weapon))
                 {
-                    // the weapon sprite shares the body's cell and its pivot marks the grip,
-                    // so the pivot offset is where the hand is
-                    Vector2 grip = (weapon[0].pivot - firstFrame.pivot) / firstFrame.pixelsPerUnit;
+                    Vector2 grip = Offset(frames, "Weapon");
                     Child(body, "Weapon", weapon[0], bodyRenderer, 1, grip);
 
                     // hidden swing effect in front of the hand; only the Attack clip shows it
@@ -363,6 +547,10 @@ namespace Brawlkin.Editor
                         effect.enabled = false;
                     }
                 }
+
+                // a part whose sprite was deleted since the last build goes away with it
+                foreach (var part in root.GetComponentsInChildren<SpriteRenderer>(true))
+                    if (part != null && part != bodyRenderer && part.sprite == null) Object.DestroyImmediate(part.gameObject);
 
                 if (!root.TryGetComponent(out Animator animator)) animator = root.AddComponent<Animator>();
                 animator.runtimeAnimatorController = controller;
