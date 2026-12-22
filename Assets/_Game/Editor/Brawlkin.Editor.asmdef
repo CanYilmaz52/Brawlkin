@@ -1,7 +1,9 @@
 {
     "name": "Brawlkin.Editor",
     "rootNamespace": "Brawlkin.Editor",
-    "references": [],
+    "references": [
+        "Brawlkin.Game"
+    ],
     "includePlatforms": [
         "Editor"
     ],

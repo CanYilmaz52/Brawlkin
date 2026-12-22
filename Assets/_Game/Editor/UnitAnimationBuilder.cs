@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using Brawlkin.Game;
 using UnityEditor;
 using UnityEditor.Animations;
 using UnityEngine;
@@ -19,8 +20,21 @@ namespace Brawlkin.Editor
     // that stretches from the shoulder to it), <Name>_Smoke (Special = vanish and reappear).
     // A unit with its own <Name>_Attack drawing snaps into that pose to attack.
     // A close-range unit (Weapon, Fist or Attack drawing) that also has a Projectile gets a separate Throw clip.
+    // The prefab also gets the shared unit template: UnitView (play/face/sort + key-moment events),
+    // a SortingGroup, a ground shadow, and HitPoint / Overhead / Muzzle anchors for effects and UI.
     public static class UnitAnimationBuilder
     {
+        // size of every unit on the arena (sprites are 256px = 1 world unit)
+        const float UnitScale = 0.7f;
+        const string ShadowSprite = "Assets/_Game/Art/Sprites/Shared/Unit_Shadow.png";
+        const string ShadowPath = "Shadow";
+        static readonly string[] Units = { "Krakerman", "Ninja", "Samuroach" };
+        static readonly Dictionary<string, UnitClass> Classes = new Dictionary<string, UnitClass>
+        {
+            { "Krakerman", UnitClass.Support },
+            { "Samuroach", UnitClass.Fighter },
+            { "Ninja", UnitClass.Assassin },
+        };
         const string SpriteRoot = "Assets/_Game/Art/Sprites/Character Sprites";
         const string AnimRoot = "Assets/_Game/Art/Animations";
         const string PrefabRoot = "Assets/_Game/Prefabs";
@@ -47,6 +61,12 @@ namespace Brawlkin.Editor
 
         [MenuItem("Brawlkin/Build Unit Animations/Samuroach")]
         static void BuildSamuroach() => Build("Samuroach");
+
+        [MenuItem("Brawlkin/Build Unit Animations/All Units", false, 0)]
+        public static void BuildAll()
+        {
+            foreach (var unit in Units) Build(unit);
+        }
 
         public static void Build(string unit)
         {
@@ -114,13 +134,16 @@ namespace Brawlkin.Editor
             if (frames.ContainsKey("Weapon"))
             {
                 MeleeAttack(clip, frames.ContainsKey("Slash"));
+                Events(clip, (0.22f, "OnHit"));
                 return Save(clip);
             }
             if (frames.ContainsKey("Attack"))
             {
                 PoseAttack(clip, frames);
+                Events(clip, (0.12f, "OnHit"));
                 return Save(clip);
             }
+            Events(clip, (0.25f, frames.ContainsKey("Projectile") ? "OnRelease" : "OnHit"));
             Set(clip, "localEulerAnglesRaw.z", Curve(0f, 0f, 0.15f, 8f, 0.25f, -10f, 0.4f, -3f, 0.5f, 0f));
             Set(clip, "m_LocalPosition.x", Curve(0f, 0f, 0.15f, -0.03f, 0.25f, 0.05f, 0.5f, 0f));
             Set(clip, "m_LocalScale.x", Curve(0f, 1f, 0.15f, 0.95f, 0.25f, 1.08f, 0.5f, 1f));
@@ -265,6 +288,7 @@ namespace Brawlkin.Editor
             Bind(clip, ThrownPath, typeof(Transform), "m_LocalPosition.y", Lines(0.1f, raised.y, 0.2f, raised.y, 0.28f, release.y, 0.6f, release.y));
             Bind(clip, ThrownPath, typeof(Transform), "m_LocalPosition.z", Hold(0f, 0.6f));
             Bind(clip, ThrownPath, typeof(Transform), "localEulerAnglesRaw.z", Lines(0.28f, 0f, 0.6f, -1080f));
+            Events(clip, (0.28f, "OnRelease"));
             return Save(clip);
         }
 
@@ -285,6 +309,7 @@ namespace Brawlkin.Editor
             Bind(clip, SmokePath, typeof(Transform), "m_LocalScale.x", puff);
             Bind(clip, SmokePath, typeof(Transform), "m_LocalScale.y", puff);
             Bind(clip, SmokePath, typeof(Transform), "m_LocalScale.z", Hold(1f, 0.65f));
+            Events(clip, (0.3f, "OnTeleport"));
             return Save(clip);
         }
 
@@ -312,6 +337,7 @@ namespace Brawlkin.Editor
             Set(clip, "m_LocalScale.x", Curve(0f, 1f, 0.12f, 0.95f, 0.25f, 1.2f, 0.6f, 1.35f));
             Set(clip, "m_LocalScale.y", Curve(0f, 1f, 0.12f, 1.06f, 0.25f, 0.6f, 0.6f, 0.3f));
             SetColor(clip, frames, "m_Color.a", Curve(0f, 1f, 0.3f, 1f, 0.6f, 0f));
+            Events(clip, (0.6f, "OnDeathFinished"));
             return Save(clip);
         }
 
@@ -341,6 +367,7 @@ namespace Brawlkin.Editor
             }
             foreach (var b in AnimationUtility.GetCurveBindings(clip)) AnimationUtility.SetEditorCurve(clip, b, null);
             foreach (var b in AnimationUtility.GetObjectReferenceCurveBindings(clip)) AnimationUtility.SetObjectReferenceCurve(clip, b, null);
+            AnimationUtility.SetAnimationEvents(clip, new AnimationEvent[0]);
 
             var settings = AnimationUtility.GetAnimationClipSettings(clip);
             settings.loopTime = loop;
@@ -366,10 +393,15 @@ namespace Brawlkin.Editor
         static void Set(AnimationClip clip, string property, AnimationCurve curve) =>
             Bind(clip, BodyPath, typeof(Transform), property, curve);
 
-        // tints the body and the parts attached to it (weapon, fist, arm)
+        // key moments game code listens to through UnitView (receiver methods of the same name)
+        static void Events(AnimationClip clip, params (float time, string function)[] events) =>
+            AnimationUtility.SetAnimationEvents(clip, events.Select(e => new AnimationEvent { time = e.time, functionName = e.function }).ToArray());
+
+        // tints the body and the parts attached to it (weapon, fist, arm); fading also fades the ground shadow
         static void SetColor(AnimationClip clip, Dictionary<string, Sprite[]> frames, string property, AnimationCurve curve)
         {
             Bind(clip, BodyPath, typeof(SpriteRenderer), property, curve);
+            if (property == "m_Color.a") Bind(clip, ShadowPath, typeof(SpriteRenderer), property, curve);
             if (frames.ContainsKey("Weapon")) Bind(clip, WeaponPath, typeof(SpriteRenderer), property, curve);
             if (frames.ContainsKey("Fist")) Bind(clip, FistPath, typeof(SpriteRenderer), property, curve);
             if (frames.ContainsKey("Arm")) Bind(clip, ArmPath, typeof(SpriteRenderer), property, curve);
@@ -458,6 +490,20 @@ namespace Brawlkin.Editor
                 state.writeDefaultValues = true;
                 if (stateName == "Idle") machine.defaultState = state;
             }
+
+            // one-shot moves (Attack, Hurt, Special, Throw) fall back to Idle when they end;
+            // Idle/Walk loop, Death holds its last frame
+            var idle = machine.defaultState;
+            foreach (var child in machine.states)
+            {
+                var state = child.state;
+                foreach (var old in state.transitions) state.RemoveTransition(old);
+                if (idle == null || state == idle || state.name == "Walk" || state.name == "Death") continue;
+                var back = state.AddTransition(idle);
+                back.hasExitTime = true;
+                back.exitTime = 1f;
+                back.duration = 0f;
+            }
             EditorUtility.SetDirty(controller);
             return controller;
         }
@@ -478,6 +524,40 @@ namespace Brawlkin.Editor
             renderer.sortingLayerID = body.sortingLayerID;
             renderer.sortingOrder = body.sortingOrder + order;
             return renderer;
+        }
+
+        // empty marker transform on the root, made once and moved on every build
+        static Transform Anchor(Transform root, string name, Vector2 position)
+        {
+            var anchor = root.Find(name);
+            if (anchor == null)
+            {
+                anchor = new GameObject(name).transform;
+                anchor.SetParent(root, false);
+            }
+            anchor.localPosition = position;
+            return anchor;
+        }
+
+        // the drawn (non-transparent) area of a sprite in units around its pivot
+        static Rect Extent(Sprite sprite)
+        {
+            var v = sprite.vertices;
+            if (v.Length == 0) return new Rect(-0.5f, 0f, 1f, 1f);
+            return Rect.MinMaxRect(v.Min(p => p.x), v.Min(p => p.y), v.Max(p => p.x), v.Max(p => p.y));
+        }
+
+        static Sprite LoadShadowSprite()
+        {
+            if (AssetImporter.GetAtPath(ShadowSprite) is TextureImporter importer && importer.textureType != TextureImporterType.Sprite)
+            {
+                importer.textureType = TextureImporterType.Sprite;
+                importer.spriteImportMode = SpriteImportMode.Single;
+                importer.SaveAndReimport();
+            }
+            var sprite = AssetDatabase.LoadAssetAtPath<Sprite>(ShadowSprite);
+            if (sprite == null) Debug.LogWarning($"no shadow sprite at {ShadowSprite}, units built without one");
+            return sprite;
         }
 
         // root keeps the Animator (game code moves/flips the root), the sprite lives on a "Body" child
@@ -548,6 +628,16 @@ namespace Brawlkin.Editor
                     }
                 }
 
+                // soft ground shadow under the feet; on the root so hops and squashes leave it on the ground
+                Rect extent = Extent(firstFrame);
+                var shadowSprite = LoadShadowSprite();
+                if (shadowSprite != null)
+                {
+                    var shadow = Child(root.transform, ShadowPath, shadowSprite, bodyRenderer, -1, new Vector2(0f, 0.01f));
+                    float size = extent.width * 0.85f / shadowSprite.bounds.size.x;
+                    shadow.transform.localScale = new Vector3(size, size, 1f);
+                }
+
                 // a part whose sprite was deleted since the last build goes away with it
                 foreach (var part in root.GetComponentsInChildren<SpriteRenderer>(true))
                     if (part != null && part != bodyRenderer && part.sprite == null) Object.DestroyImmediate(part.gameObject);
@@ -555,6 +645,15 @@ namespace Brawlkin.Editor
                 if (!root.TryGetComponent(out Animator animator)) animator = root.AddComponent<Animator>();
                 animator.runtimeAnimatorController = controller;
                 animator.applyRootMotion = false;
+
+                // shared unit template
+                root.transform.localScale = new Vector3(UnitScale, UnitScale, 1f);
+                if (!root.TryGetComponent(out SortingGroup _)) root.AddComponent<SortingGroup>();
+                if (!root.TryGetComponent(out UnitView view)) view = root.AddComponent<UnitView>();
+                view.unitClass = Classes.TryGetValue(unit, out var unitClass) ? unitClass : UnitClass.Fighter;
+                view.hitPoint = Anchor(root.transform, "HitPoint", new Vector2(0f, extent.center.y));
+                view.overhead = Anchor(root.transform, "Overhead", new Vector2(0f, extent.yMax + 0.06f));
+                view.muzzle = Anchor(root.transform, "Muzzle", frames.ContainsKey("Projectile") ? Hand(frames) : new Vector2(extent.xMax, extent.center.y));
 
                 PrefabUtility.SaveAsPrefabAsset(root, path);
             }
