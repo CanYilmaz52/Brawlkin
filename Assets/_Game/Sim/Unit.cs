@@ -12,6 +12,7 @@ namespace Brawlkin.Sim
 
         public int MaxHp;
         public int Hp;
+        public int Shield;
         public int Atk;
         public int Arm;
         public int AttackInterval;   // tick
@@ -22,6 +23,12 @@ namespace Brawlkin.Sim
         public Vec2 Pos;
         public int TargetId = -1;
         public int AttackCooldown;   // saldırıya kalan tick
+
+        // Sınıf güçleri için sayaçlar
+        public ClassPower Power;
+        public int AttackCount;
+        public int NextActionTick;
+        public bool GuaranteedCrit;
 
         public bool IsAlive { get { return Hp > 0; } }
 
@@ -45,15 +52,19 @@ namespace Brawlkin.Sim
             u.MoveSpeed = baseStats.MoveSpeed;
             u.CritChance = baseStats.Crit;
             u.Pos = pos;
+            u.Power = ClassPowers.For(u.Class);
             return u;
         }
 
-        // GDD: hasar 100 / (100 + ARM) oranıyla azalır. Gerçekten düşen can miktarını döner.
+        // GDD: hasar 100 / (100 + ARM) oranıyla azalır. Önce kalkan erir, sonra can düşer.
+        // Zırhtan sonraki toplam hasarı döner (kalkanın emdiği dahil).
         public int TakeDamage(int rawDamage)
         {
             int dmg = Math.Max(1, (int)Math.Round(rawDamage * 100f / (100f + Arm)));
-            dmg = Math.Min(dmg, Hp);
-            Hp -= dmg;
+            dmg = Math.Min(dmg, Hp + Shield);
+            int absorbed = Math.Min(Shield, dmg);
+            Shield -= absorbed;
+            Hp -= dmg - absorbed;
             return dmg;
         }
     }
