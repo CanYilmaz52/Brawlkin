@@ -19,6 +19,7 @@ namespace Brawlkin.Game
             public Vec2 Prev;
             public float Flash;
             public float Punch;
+            public float HealFlash;
         }
 
         private const float BodySize = 0.8f;
@@ -86,6 +87,7 @@ namespace Brawlkin.Game
 
         private void ApplyEvents()
         {
+            var units = _sim.State.Units;
             for (int i = 0; i < _events.Count; i++)
             {
                 SimEvent e = _events[i];
@@ -94,6 +96,17 @@ namespace Brawlkin.Game
                     case SimEventType.Attack:
                         _views[e.TargetId].Flash = 1f;
                         _views[e.SourceId].Punch = e.IsCrit ? 1.6f : 1f;
+                        break;
+                    case SimEventType.Splash:
+                        _views[e.TargetId].Flash = 1f;
+                        break;
+                    case SimEventType.Heal:
+                        _views[e.TargetId].HealFlash = 1f;
+                        break;
+                    case SimEventType.Teleport:
+                        Vec2 p = units[e.TargetId].Pos;
+                        _views[e.TargetId].Prev = p;
+                        _views[e.TargetId].Root.position = new Vector3(p.X, p.Y, 0f);
                         break;
                     case SimEventType.Death:
                         _views[e.TargetId].Root.gameObject.SetActive(false);
@@ -128,8 +141,9 @@ namespace Brawlkin.Game
 
                 v.Flash = Mathf.MoveTowards(v.Flash, 0f, dt * 6f);
                 v.Punch = Mathf.MoveTowards(v.Punch, 0f, dt * 5f);
-                v.Body.color = Color.Lerp(v.BaseColor, Color.white, v.Flash);
-                v.Body.transform.localScale = Vector3.one * BodySize * (1f + 0.25f * v.Punch);
+                v.HealFlash = Mathf.MoveTowards(v.HealFlash, 0f, dt * 3f);
+                Color c = Color.Lerp(v.BaseColor, Color.white, v.Flash);
+                v.Body.color = Color.Lerp(c, new Color(0.3f, 1f, 0.4f), v.HealFlash * 0.7f);                v.Body.transform.localScale = Vector3.one * BodySize * (1f + 0.25f * v.Punch);
 
                 float frac = u.Hp / (float)u.MaxHp;
                 float w = 0.76f * frac;
@@ -261,7 +275,8 @@ namespace Brawlkin.Game
                     float gx = sp.x / s;
                     float gy = (Screen.height - sp.y) / s;
                     GUI.Label(new Rect(gx - 60f, gy - 10f, 120f, 20f),
-                              TestRoster.Name(u.CharacterId) + " " + u.Hp, _nameStyle);
+                            TestRoster.Name(u.CharacterId) + " " + u.Hp +
+                            (u.Shield > 0 ? " +" + u.Shield : ""), _nameStyle);
                 }
             }
 

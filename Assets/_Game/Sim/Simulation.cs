@@ -22,6 +22,7 @@ namespace Brawlkin.Sim
         public BattleOutcome Outcome { get; private set; }
         public bool IsFinished { get { return Outcome != BattleOutcome.None; } }
 
+        private bool _started;
         private readonly List<Hit> _hits = new List<Hit>(16);
 
         public Simulation(BattleState state)
@@ -37,6 +38,18 @@ namespace Brawlkin.Sim
 
             int tick = State.Tick;
             var units = State.Units;
+
+            // 0) Savaş başı güçleri (Tank kalkanı, Assassin atlaması vb.), Id sırasıyla
+            if (!_started)
+            {
+                _started = true;
+                for (int i = 0; i < units.Count; i++)
+                {
+                    Unit u = units[i];
+                    if (u.IsAlive) u.Power.OnBattleStart(State, u, events);
+                }
+            }
+
             _hits.Clear();
 
             // 1) Karar ve hareket (Id sırasıyla)
@@ -44,6 +57,8 @@ namespace Brawlkin.Sim
             {
                 Unit u = units[i];
                 if (!u.IsAlive) continue;
+
+                u.Power.OnTick(State, u, events);
 
                 if (u.AttackCooldown > 0) u.AttackCooldown--;
 
@@ -62,6 +77,7 @@ namespace Brawlkin.Sim
 
                 float distSqr = Vec2.DistanceSqr(u.Pos, target.Pos);
                 float rangeSqr = u.Range * u.Range;
+                float dist = (float)Math.Sqrt(distSqr);
 
                 if (distSqr <= rangeSqr + RangeEpsilon)
                 {
@@ -69,13 +85,19 @@ namespace Brawlkin.Sim
                     {
                         u.AttackCooldown = u.AttackInterval;
 
-                        int raw = u.Atk;
+                        int raw = u.Power.AdjustDamage(State, u, target, dist, u.Atk);
                         bool crit = false;
-                        if (u.CritChance > 0f && State.Rng.Chance(u.CritChance))
+                        if (u.GuaranteedCrit)
                         {
                             crit = true;
-                            raw = (int)Math.Round(u.Atk * CritMultiplier);
+                            u.GuaranteedCrit = false;
                         }
+                        else if (u.CritChance > 0f && State.Rng.Chance(u.CritChance))
+                        {
+                            crit = true;
+                        }
+                        if (crit) raw = (int)Math.Round(raw * CritMultiplier);
+
                         _hits.Add(new Hit
                         {
                             AttackerId = u.Id, TargetId = target.Id, Raw = raw, Crit = crit
@@ -84,7 +106,6 @@ namespace Brawlkin.Sim
                 }
                 else
                 {
-                    float dist = (float)Math.Sqrt(distSqr);
                     float step = Math.Min(u.MoveSpeed * SimConfig.TickDuration, dist - u.Range);
                     Vec2 dir = (target.Pos - u.Pos) * (1f / dist);
                     u.Pos = u.Pos + dir * step;
@@ -95,26 +116,15 @@ namespace Brawlkin.Sim
             for (int i = 0; i < _hits.Count; i++)
             {
                 Hit h = _hits[i];
+                Unit attacker = units[h.AttackerId];
                 Unit t = units[h.TargetId];
                 if (!t.IsAlive) continue;
 
-                int dealt = t.TakeDamage(h.Raw);
-                events.Add(new SimEvent
-                {
-                    Type = SimEventType.Attack, Tick = tick,
-                    SourceId = h.AttackerId, TargetId = t.Id, Value = dealt, IsCrit = h.Crit
-                });
-                if (!t.IsAlive)
-                {
-                    events.Add(new SimEvent
-                    {
-                        Type = SimEventType.Death, Tick = tick,
-                        SourceId = h.AttackerId, TargetId = t.Id
-                    });
-                }
+                Combat.Damage(State, attacker, t, h.Raw, SimEventType.Attack, h.Crit, events);
+                attacker.Power.OnHit(State, attacker, t, events);
             }
 
-            // 3) Çöküş: 30. saniyeden sonra her saniye artan hasar
+            // 3) Çöküş: 30. saniyeden sonra her saniye artan hasar (kalkanı atlar)
             if (tick >= SimConfig.CollapseStartTick &&
                 (tick - SimConfig.CollapseStartTick) % SimConfig.TicksPerSecond == 0)
             {
