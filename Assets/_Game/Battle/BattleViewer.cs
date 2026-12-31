@@ -9,6 +9,7 @@ namespace Brawlkin.Game
     {
         [SerializeField] private uint seed = 777;
         [SerializeField] private float speed = 1f;
+        [SerializeField] private CharacterDatabase database;
 
         private class UnitView
         {
@@ -36,6 +37,13 @@ namespace Brawlkin.Game
 
         private void Start()
         {
+            if (database == null)
+            {
+                Debug.LogError("BattleViewer: Database alani bos, CharacterDatabase assetini ata.");
+                enabled = false;
+                return;
+            }
+            TestRoster.Database = database;
             _square = MakeSquareSprite();
             SetupCamera();
             StartBattle();
