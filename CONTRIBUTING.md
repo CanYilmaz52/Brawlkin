@@ -60,11 +60,12 @@ bu olayları okur, Sim görselleri bilmez.
 3. Yeni branch aç, adına kendi görevinin issue numarasını yaz.
    Örnek: #9 için `feature/9-draft-ui`, #6 için `art/6-sim-bridge`.
 4. Çalış, sık sık commit et. Commit mesajı İngilizce ve kısa olsun.
-5. Bitince **Push**, sonra PR aç. Açıklamaya kendi issue numaranla `Closes #9`
+5. Birlikte yapılan işlerde commit açıklamasına `Co-authored-by` satırı eklenir.
+6. Bitince **Push**, sonra PR aç. Açıklamaya kendi issue numaranla `Closes #9`
    gibi bir satır yaz. PR birleşince görev kapanır ve panoda Done'a gider.
-6. Başka biri PR'a bakıp onaylar (branch'i açıp Play'e basmak yeterli).
+7. Başka biri PR'a bakıp onaylar (branch'i açıp Play'e basmak yeterli).
    Sonra **Merge** denir ve branch silinir.
-7. `main`'e geçip **Pull origin**, sıradaki görev.
+8. `main`'e geçip **Pull origin**, sıradaki görev.
 
 Kurallar:
 - PR'ı küçük tut, bir günlük iş kadar.
